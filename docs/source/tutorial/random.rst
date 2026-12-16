@@ -39,6 +39,15 @@ Launching the Kernel:
     :end-before: END-TUTORIAL-randomLaunch
     :dedent:
 
+Filling a buffer does not need a kernel: ``onHost::rand(queue, exec, engine, distribution, buffer)`` enqueues the same loop and gives the same values.
+Inside a kernel, ``rand::generate(acc, workGroup, engine, distribution, buffer)`` fills a buffer with the threads of a work group.
+
+  .. literalinclude:: ../../snippets/example/170_random.cpp
+    :language: cpp
+    :start-after: BEGIN-TUTORIAL-randomOnHost
+    :end-before: END-TUTORIAL-randomOnHost
+    :dedent:
+
 
 Uniform distributions are mostly used for probabilities, random offsets, randomized initialization, and rejection sampling.
 Normal distributions are used for noise models, perturbations around a mean value, and many Monte Carlo methods.

@@ -131,6 +131,17 @@ TEMPLATE_LIST_TEST_CASE("tutorial random numbers", "[docs]", docs::test::TestBac
 
     CHECK(sum > 0.0f);
     CHECK(sum < 8.0f);
+
+    // BEGIN-TUTORIAL-randomOnHost
+    // the same values as UniformRandomKernel, without writing a kernel
+    rand::engine::Philox4x32x10 const engine(1234u);
+    onHost::rand(queue, exec, engine, rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::co}, randomBuffer);
+    // END-TUTORIAL-randomOnHost
+
+    std::array<float, 8u> hostRandValues{};
+    onHost::memcpy(queue, hostRandValues, randomBuffer);
+    onHost::wait(queue);
+    CHECK(hostRandValues == hostValues);
 }
 
 TEMPLATE_LIST_TEST_CASE("tutorial random intervals", "[docs]", docs::test::TestBackends)
