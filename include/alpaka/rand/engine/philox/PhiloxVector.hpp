@@ -69,6 +69,15 @@ namespace alpaka::rand::engine::internal
             skip(offset);
         }
 
+        /** Skip the next \a count vectors
+         *
+         * Same as \a count calls of operator(), in constant time. Mirrors std engines' discard().
+         */
+        constexpr void discard(uint64_t count)
+        {
+            skip(count);
+        }
+
         /** Get the next vector of random numbers
          *
          * @return The next vector of random numbers

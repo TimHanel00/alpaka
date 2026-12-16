@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "alpaka/core/common.hpp"
+
 #include "alpaka/rand/engine/philox/PhiloxBaseCommon.hpp"
 #include "alpaka/rand/engine/philox/multiplyAndSplit64to32.hpp"
 
@@ -41,7 +43,7 @@ namespace alpaka::rand::engine::internal
          * Advances the full internal counter array, resets the position pointer and stores the intermediate
          * result to be recalled when the user requests a number.
          */
-        constexpr void advanceState()
+        ALPAKA_FN_INLINE constexpr void advanceState()
         {
             this->advanceCounter(this->state.counter);
             this->state.result = this->nRounds(this->state.counter, this->state.key);
@@ -50,39 +52,36 @@ namespace alpaka::rand::engine::internal
 
         /** Get the next random number and advance internal state
          *
-         * The intermediate result stores N = TParams::counterSize numbers. Check if we've already given out
-         * all of them. If so, generate a new intermediate result (this also resets the pointer to the position
-         * of the actual number). Finally, we return the actual number.
+         * The intermediate result stores N = TParams::counterSize numbers. If all of them are given out (or no
+         * block is computed yet), generate a new intermediate result first (this also resets the pointer to the
+         * position of the actual number). Finally, we return the actual number.
          *
          * @return The next random number
          */
-        constexpr auto nextNumber()
+        ALPAKA_FN_INLINE constexpr auto nextNumber()
         {
-            // Element zero will always contain the next valid random number.
-            auto result = this->state.result[0];
-            ++this->state.position;
             if(this->state.position == T_Params::counterSize)
             {
                 advanceState();
             }
-            else
-            {
-                /* Shift state results to allow hard coded access to element zero.
-                 * This will avoid high register usage on NVIDIA devices.
-                 * @todo Check if this shifting of the result vector is decreasing CPU performance.
-                 *       If so this optimization for GPUs (mostly NVIDIA/AMD) should be made optional.
-                 */
-                this->state.result[0] = this->state.result[1];
-                this->state.result[1] = this->state.result[2];
-                this->state.result[2] = this->state.result[3];
-            }
+            // Element zero will always contain the next valid random number.
+            auto result = this->state.result[0];
+            ++this->state.position;
+            /* Shift state results to allow hard coded access to element zero.
+             * This will avoid high register usage on NVIDIA devices.
+             * @todo Check if this shifting of the result vector is decreasing CPU performance.
+             *       If so this optimization for GPUs (mostly NVIDIA/AMD) should be made optional.
+             */
+            this->state.result[0] = this->state.result[1];
+            this->state.result[1] = this->state.result[2];
+            this->state.result[2] = this->state.result[3];
 
             return result;
         }
 
         /// Skips the next \a count numbers of the current block.
         /// Requires state.position + count <= T_Params::counterSize.
-        constexpr void skipInBlock(std::uint32_t count)
+        ALPAKA_FN_INLINE constexpr void skipInBlock(std::uint32_t count)
         {
             this->state.position += count;
             for(; count > 0; --count)
@@ -94,22 +93,31 @@ namespace alpaka::rand::engine::internal
             }
         }
 
-        /// Skips the next \a offset numbers
-        constexpr void skip(uint64_t offset)
+        /** Skips the next \a offset numbers
+         *
+         * position == counterSize means that the block after the stored one is computed with the next number, so
+         * the next number has index 4 (counter - 1) + position in the subsequence.
+         */
+        ALPAKA_FN_INLINE constexpr void skip(uint64_t offset)
         {
             static_assert(T_Params::counterSize == 4, "Only counterSize 4 is supported.");
-            // Position of the target number in the current block plus the remainder; less than 8.
+            // Split before adding, position + offset may overflow.
             uint64_t const inBlock = this->state.position + offset % T_Params::counterSize;
-            uint64_t const blocks = offset / T_Params::counterSize + inBlock / T_Params::counterSize;
-            uint64_t shifts = offset;
-            if(blocks > 0)
+            if(offset < T_Params::counterSize && inBlock <= T_Params::counterSize)
             {
-                // advanceState() moves from the current block to the next one.
-                this->skip4(blocks - 1);
-                advanceState();
-                shifts = inBlock % T_Params::counterSize;
+                skipInBlock(static_cast<std::uint32_t>(offset));
+                return;
             }
-            skipInBlock(static_cast<std::uint32_t>(shifts));
+            uint64_t const blocks = offset / T_Params::counterSize + inBlock / T_Params::counterSize;
+            auto const lane = static_cast<std::uint32_t>(inBlock % T_Params::counterSize);
+            // The target block is computed lazily, only a target inside a block needs it now.
+            this->skip4(blocks - 1u);
+            this->state.position = T_Params::counterSize;
+            if(lane != 0u)
+            {
+                advanceState();
+                skipInBlock(lane);
+            }
         }
 
     public:
@@ -120,19 +128,44 @@ namespace alpaka::rand::engine::internal
          * @param offset Skip \a offset numbers from the start of the subsequence
          */
         constexpr PhiloxSingle(uint64_t seed = 0, uint64_t subsequence = 0, uint64_t offset = 0)
-            : Base(State{{0, 0, 0, 0}, {low32Bits(seed), high32Bits(seed)}, {0, 0, 0, 0}, 0u})
+            : Base(State{{0, 0, 0, 0}, {low32Bits(seed), high32Bits(seed)}, {0, 0, 0, 0}, T_Params::counterSize})
         {
             this->skipSubsequence(subsequence);
             this->skip4(offset / T_Params::counterSize);
-            advanceState();
-            skipInBlock(static_cast<std::uint32_t>(offset % T_Params::counterSize));
+            // The first block is computed with the first number, only a start within a block needs it now.
+            if(offset % T_Params::counterSize != 0u)
+            {
+                advanceState();
+                skipInBlock(static_cast<std::uint32_t>(offset % T_Params::counterSize));
+            }
+        }
+
+        /** Skip the next \a count numbers
+         *
+         * Same as \a count calls of operator(), but in constant time. Mirrors std engines' discard().
+         */
+        ALPAKA_FN_INLINE constexpr void discard(uint64_t count)
+        {
+            if(this->state.position == T_Params::counterSize)
+            {
+                // at a block boundary (e.g. a fresh engine at a multiple of 4): only the counter moves
+                this->skip4(count / T_Params::counterSize);
+                auto const lane = static_cast<std::uint32_t>(count % T_Params::counterSize);
+                if(lane != 0u)
+                {
+                    advanceState();
+                    skipInBlock(lane);
+                }
+                return;
+            }
+            skip(count);
         }
 
         /** Get the next random number
          *
          * @return The next random number
          */
-        constexpr auto operator()()
+        ALPAKA_FN_INLINE constexpr auto operator()()
         {
             return nextNumber();
         }

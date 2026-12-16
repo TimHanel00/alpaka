@@ -65,9 +65,18 @@ namespace alpaka::rand::engine
             return std::numeric_limits<ResultType>::max();
         }
 
-        constexpr auto operator()() -> ResultType
+        ALPAKA_FN_INLINE constexpr auto operator()() -> ResultType
         {
             return m_engineVariant();
+        }
+
+        /** Skip the next \a count numbers
+         *
+         * Same as \a count calls of operator(), but in constant time. Mirrors std engines' discard().
+         */
+        ALPAKA_FN_INLINE constexpr void discard(std::uint64_t const count)
+        {
+            m_engineVariant.discard(count);
         }
 
     private:
@@ -127,6 +136,15 @@ namespace alpaka::rand::engine
         constexpr auto operator()() -> ResultVec
         {
             return m_engineVariant();
+        }
+
+        /** Skip the next \a count vectors
+         *
+         * Same as \a count calls of operator(), but in constant time. Mirrors std engines' discard().
+         */
+        constexpr void discard(std::uint64_t const count)
+        {
+            m_engineVariant.discard(count);
         }
 
     private:
