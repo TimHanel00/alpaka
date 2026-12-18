@@ -48,41 +48,33 @@ bool validateHistogram(auto const& histogram, int32_t const expectedValue)
 }
 
 //! Kernel to generate random numbers and fill the histogram
-//! This kernel uses a uniform random integer generator and uses a bit manipulator-scaler to generate uniform float
-//! random numbers in the range [0, 1). The generated random numbers are then scaled to fit into the histogram bins.
+//! This kernel uses the uniform distribution to generate float random numbers in the range [0, 1) from the Philox
+//! engine. The generated random numbers are then scaled to fit into the histogram bins.
 //! The histogram is filled by atomically incrementing the bin count for each generated number.
-//! The kernel uses the Philox engine to generate random numbers.
+//! The numbers depend only on the seed, not on the number of threads.
 struct RandomInitKernelUniform
 {
-    //! The kernel operator uses the Philox engine to generate random numbers.
     //! @tparam acc is the accelerator
     //! @param outBins is the output buffer for the histogram of random numbers
-    //! @param size is the number of elements to process
-    ALPAKA_FN_ACC void operator()(auto const& acc, auto outBins, uint32_t size) const
+    //! @param size is the number of random numbers to generate
+    //! @param seed is the seed of the engine
+    ALPAKA_FN_ACC void operator()(auto const& acc, auto outBins, uint32_t size, uint32_t seed) const
     {
-        // printf("Total number of elements: %u\n", totalFrameExtens);
-        //  Each thread is generating it's own seed
-        for(auto [seed] :
-            alpaka::onAcc::makeIdxMap(acc, alpaka::onAcc::worker::threadsInGrid, alpaka::onAcc::range::threadsInGrid))
-        // Initialize the Philox engine with the global frame element ID as the seed
+        using Engine = alpaka::rand::engine::Philox4x32x10;
+        // Generate numbers in [0,1). Philox engine already generates uniform random numbers but they are integers.
+        alpaka::rand::distribution::UniformReal<float> dist;
+        // a chunk of 4 floats uses all numbers Philox4x32x10 computes at once
+        uint32_t const chunkSize = alpaka::rand::getNumValuesPerChunk(acc, dist, Engine{});
+
+        for(auto [chunkBegin] : alpaka::onAcc::makeIdxMap(
+                acc,
+                alpaka::onAcc::worker::threadsInGrid,
+                alpaka::IdxRange{alpaka::Vec{0u}, alpaka::Vec{size}, alpaka::Vec{chunkSize}}))
         {
-            // Philox generates uniform integer random numbers
-            alpaka::rand::engine::Philox4x32x10 engine(static_cast<uint32_t>(seed));
-
-            auto seedVec = alpaka::Vec{static_cast<uint32_t>(seed)};
-            // Define workgroup
-            constexpr auto tInGrid = alpaka::onAcc::range::threadsInGrid;
-            auto numThreadGroups = tInGrid.getIdxRange(acc).distance();
-            auto workGroup = alpaka::onAcc::WorkerGroup{seedVec, numThreadGroups};
-
-            // Iterate over the workgroup
-            for([[maybe_unused]] auto [index] : alpaka::onAcc::makeIdxMap(acc, workGroup, alpaka::IdxRange{size}))
+            // every chunk draws from its own subsequence of the engine
+            Engine engine(seed, chunkBegin / chunkSize);
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < size; ++i)
             {
-                // Generate numbers in [0,1). Philox engine already generates uniform random numbers but they are
-                // integers.
-                alpaka::rand::distribution::UniformReal<float> dist;
-                // get random numbers floating for any vector size
-
                 auto const val = dist(engine);
 
                 // Calculate the bin index for the histogram
@@ -254,7 +246,7 @@ bool testRandomInitKernels(
     alpaka::onHost::memcpy(queue, outBinsD, outBinsH);
 
     std::cout << "- Testing RandomInitKernelUniform with a grid of " << frameSpec << "\n";
-    queue.enqueue(frameSpec, RandomInitKernelUniform{}, outBinsD.getMdSpan(), size);
+    queue.enqueue(frameSpec, RandomInitKernelUniform{}, outBinsD.getMdSpan(), size, 2026u);
 
     // Wait for all the operations to complete
     alpaka::onHost::wait(queue);

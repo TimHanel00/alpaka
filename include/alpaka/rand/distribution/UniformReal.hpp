@@ -7,6 +7,7 @@
 #include "alpaka/rand/concepts.hpp"
 #include "alpaka/rand/distribution/interval.hpp"
 #include "alpaka/rand/engine/philox/philox.hpp"
+#include "alpaka/rand/trait.hpp"
 
 namespace alpaka::rand::distribution::internal
 {
@@ -388,3 +389,21 @@ namespace alpaka::rand::distribution
         }
     };
 } // namespace alpaka::rand::distribution
+
+namespace alpaka::rand::trait
+{
+    /** UniformReal uses one 32-bit number of Philox4x32x10 for a float and two for a double. */
+    template<typename T_Acc, std::floating_point T_Result, typename T_Interval>
+    struct GetNumValuesPerChunk::Op<T_Acc, distribution::UniformReal<T_Result, T_Interval>, engine::Philox4x32x10>
+    {
+        constexpr uint32_t operator()(
+            T_Acc const&,
+            distribution::UniformReal<T_Result, T_Interval> const&,
+            engine::Philox4x32x10 const&) const
+        {
+            constexpr uint32_t blockBytes
+                = engine::Philox4x32x10::EngineParams::counterSize * sizeof(engine::Philox4x32x10::ResultType);
+            return blockBytes / static_cast<uint32_t>(sizeof(T_Result));
+        }
+    };
+} // namespace alpaka::rand::trait
