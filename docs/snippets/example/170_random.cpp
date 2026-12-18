@@ -22,14 +22,19 @@ struct UniformRandomKernel
     ALPAKA_FN_ACC void operator()(onAcc::concepts::Acc auto const& acc, concepts::IMdSpan auto out, uint32_t seed)
         const
     {
-        auto const [threadIdxInGrid] = acc.getIdxWithin(alpaka::onAcc::origin::grid, alpaka::onAcc::unit::threads);
-        // globally unique seed created from a base seed and the thread index within the grid
-        rand::engine::Philox4x32x10 engine(seed + threadIdxInGrid);
+        using Engine = rand::engine::Philox4x32x10;
         auto distribution = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::co};
+        // a chunk of 4 floats uses all numbers Philox4x32x10 computes at once
+        uint32_t const chunkSize = rand::getNumValuesPerChunk(acc, distribution, Engine{});
 
-        for(auto [idx] : onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{out.getExtents()}))
+        auto const numElements = static_cast<uint32_t>(out.getExtents().x());
+        for(auto [chunkBegin] :
+            onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{Vec{0u}, Vec{numElements}, Vec{chunkSize}}))
         {
-            out[idx] = distribution(engine);
+            // every chunk draws from its own subsequence, so the values do not depend on the number of threads
+            Engine engine(seed, chunkBegin / chunkSize);
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < numElements; ++i)
+                out[i] = distribution(engine);
         }
     }
 };
@@ -47,20 +52,26 @@ struct IntervalExamplesKernel
         concepts::IMdSpan auto ooValues,
         uint32_t seed) const
     {
-        auto const [threadIdxInGrid] = acc.getIdxWithin(alpaka::onAcc::origin::grid, alpaka::onAcc::unit::threads);
-        // globally unique seed created from a base seed and the thread index within the grid
-        rand::engine::Philox4x32x10 engine(seed + threadIdxInGrid);
+        using Engine = rand::engine::Philox4x32x10;
+        // all four distributions draw float values, so they share one chunk size
+        uint32_t const chunkSize = rand::getNumValuesPerChunk(acc, rand::distribution::UniformReal<float>{}, Engine{});
 
-        for(auto [idx] : onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{coValues.getExtents()}))
+        auto const numElements = static_cast<uint32_t>(coValues.getExtents().x());
+        for(auto [chunkBegin] :
+            onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{Vec{0u}, Vec{numElements}, Vec{chunkSize}}))
         {
-            // 0 <= val <  1
-            coValues[idx] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::co}(engine);
-            // 0 <  val <= 1
-            ocValues[idx] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::oc}(engine);
-            // 0 <= val <= 1
-            ccValues[idx] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::cc}(engine);
-            // 0 <  val <  1
-            ooValues[idx] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::oo}(engine);
+            Engine engine(seed, chunkBegin / chunkSize);
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < numElements; ++i)
+            {
+                // 0 <= val <  1
+                coValues[i] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::co}(engine);
+                // 0 <  val <= 1
+                ocValues[i] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::oc}(engine);
+                // 0 <= val <= 1
+                ccValues[i] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::cc}(engine);
+                // 0 <  val <  1
+                ooValues[i] = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::oo}(engine);
+            }
         }
     }
 };
@@ -77,14 +88,18 @@ struct NormalNoiseKernel
         float mean,
         float stdDev) const
     {
-        auto const [threadIdxInGrid] = acc.getIdxWithin(alpaka::onAcc::origin::grid, alpaka::onAcc::unit::threads);
-        // globally unique seed created from a base seed and the thread index within the grid
-        rand::engine::Philox4x32x10 engine(seed + threadIdxInGrid);
+        using Engine = rand::engine::Philox4x32x10;
+        uint32_t const chunkSize = rand::getNumValuesPerChunk(acc, rand::distribution::NormalReal<float>{}, Engine{});
 
-        for(auto [idx] : onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{out.getExtents()}))
+        auto const numElements = static_cast<uint32_t>(out.getExtents().x());
+        for(auto [chunkBegin] :
+            onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{Vec{0u}, Vec{numElements}, Vec{chunkSize}}))
         {
+            Engine engine(seed, chunkBegin / chunkSize);
+            // the distribution keeps the second value of a pair, so every chunk gets its own
             rand::distribution::NormalReal<float> normal(mean, stdDev);
-            out[idx] = normal(engine);
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < numElements; ++i)
+                out[i] = normal(engine);
         }
     }
 };
@@ -211,16 +226,21 @@ struct MonteCarloPiKernel
     ALPAKA_FN_ACC void operator()(onAcc::concepts::Acc auto const& acc, concepts::IMdSpan auto hits, uint32_t seed)
         const
     {
-        auto const [threadIdxInGrid] = acc.getIdxWithin(alpaka::onAcc::origin::grid, alpaka::onAcc::unit::threads);
-        // globally unique seed created from a base seed and the thread index within the grid
-        rand::engine::Philox4x32x10 engine(seed + threadIdxInGrid);
+        using Engine = rand::engine::Philox4x32x10;
         auto uniform = rand::distribution::UniformReal{0.0f, 1.0f, rand::interval::co};
+        uint32_t const chunkSize = rand::getNumValuesPerChunk(acc, uniform, Engine{});
 
-        for(auto [idx] : onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{hits.getExtents()}))
+        auto const numSamples = static_cast<uint32_t>(hits.getExtents().x());
+        for(auto [chunkBegin] :
+            onAcc::makeIdxMap(acc, onAcc::worker::threadsInGrid, IdxRange{Vec{0u}, Vec{numSamples}, Vec{chunkSize}}))
         {
-            auto x = uniform(engine);
-            auto y = uniform(engine);
-            hits[idx] = (x * x + y * y <= 1.0f) ? 1u : 0u;
+            Engine engine(seed, chunkBegin / chunkSize);
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < numSamples; ++i)
+            {
+                auto x = uniform(engine);
+                auto y = uniform(engine);
+                hits[i] = (x * x + y * y <= 1.0f) ? 1u : 0u;
+            }
         }
     }
 };
