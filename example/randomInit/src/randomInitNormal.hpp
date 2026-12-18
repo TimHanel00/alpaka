@@ -16,32 +16,32 @@ constexpr uint32_t numElementsNormal = 1024 * 1024;
 struct RandomInitKernelNormal
 {
     //! Kernel generating normally distributed random numbers using Philox +
-    //! NormalReal(mean, stdDev). Each worker writes one or more samples.
+    //! NormalReal(mean, stdDev). The numbers depend only on the seed, not on the number of threads.
     //!
     //! @param acc      accelerator
     //! @param outArray output buffer
     //! @param mean     mean of the normal distribution
     //! @param stdDev   standard deviation
-    ALPAKA_FN_ACC void operator()(auto const& acc, auto outArray, auto mean, auto stdDev) const
+    //! @param seed     seed of the engine
+    ALPAKA_FN_ACC void operator()(auto const& acc, auto outArray, auto mean, auto stdDev, uint32_t seed) const
     {
-        //  Each thread is generating it's own seed
-        for(auto [seed] :
-            alpaka::onAcc::makeIdxMap(acc, alpaka::onAcc::worker::threadsInGrid, alpaka::onAcc::range::threadsInGrid))
+        using Engine = alpaka::rand::engine::Philox4x32x10;
+        // a chunk of 4 floats uses all numbers Philox4x32x10 computes at once
+        uint32_t const chunkSize
+            = alpaka::rand::getNumValuesPerChunk(acc, alpaka::rand::distribution::NormalReal{mean, stdDev}, Engine{});
+
+        auto const numElements = static_cast<uint32_t>(outArray.getExtents().x());
+        for(auto [chunkBegin] : alpaka::onAcc::makeIdxMap(
+                acc,
+                alpaka::onAcc::worker::threadsInGrid,
+                alpaka::IdxRange{alpaka::Vec{0u}, alpaka::Vec{numElements}, alpaka::Vec{chunkSize}}))
         {
-            alpaka::rand::engine::Philox4x32x10 engine(static_cast<uint32_t>(seed));
-            auto seedVec = alpaka::Vec{static_cast<uint32_t>(seed)};
-            // Define workgroup
-            constexpr auto tInGrid = alpaka::onAcc::range::threadsInGrid;
-            auto numThreadGroups = tInGrid.getIdxRange(acc).distance();
-            auto workGroup = alpaka::onAcc::WorkerGroup{seedVec, numThreadGroups};
-
-            // Normal distribution with parameters
+            // every chunk draws from its own subsequence of the engine
+            Engine engine(seed, chunkBegin / chunkSize);
+            // the distribution keeps the second value of a pair, so every chunk gets its own
             alpaka::rand::distribution::NormalReal normalDist(mean, stdDev);
-
-            for(auto [index] : alpaka::onAcc::makeIdxMap(acc, workGroup, alpaka::IdxRange{outArray.getExtents()}))
-            {
-                outArray[index] = normalDist(engine);
-            }
+            for(uint32_t i = chunkBegin; i < chunkBegin + chunkSize && i < numElements; ++i)
+                outArray[i] = normalDist(engine);
         }
     }
 };
@@ -141,7 +141,7 @@ int exampleDispatch(auto const cfg, uint32_t numElements, auto const& mean, auto
     onHost::Queue queue = device.makeQueue();
 
     std::cout << "- Testing RandomInitKernelNormal with a grid of " << frameSpec << "\n";
-    queue.enqueue(frameSpec, RandomInitKernelNormal{}, outArray_d.getMdSpan(), mean, stdDev);
+    queue.enqueue(frameSpec, RandomInitKernelNormal{}, outArray_d.getMdSpan(), mean, stdDev, 2026u);
 
     onHost::wait(queue);
     onHost::memcpy(queue, outArray_h, outArray_d);
