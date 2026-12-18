@@ -6,6 +6,7 @@
 #include "alpaka/math.hpp"
 #include "alpaka/rand/concepts.hpp"
 #include "alpaka/rand/distribution/UniformReal.hpp"
+#include "alpaka/rand/trait.hpp"
 
 #include <cmath>
 
@@ -117,3 +118,22 @@ namespace alpaka::rand::distribution
     };
 
 } // namespace alpaka::rand::distribution
+
+namespace alpaka::rand::trait
+{
+    /** NormalReal draws two uniform values for a pair of results, so it uses as many numbers as UniformReal. */
+    template<typename T_Acc, std::floating_point T_Result>
+    struct GetNumValuesPerChunk::Op<T_Acc, distribution::NormalReal<T_Result>, engine::Philox4x32x10>
+    {
+        constexpr uint32_t operator()(
+            T_Acc const& acc,
+            distribution::NormalReal<T_Result> const&,
+            engine::Philox4x32x10 const& engine) const
+        {
+            return GetNumValuesPerChunk::Op<T_Acc, distribution::UniformReal<T_Result>, engine::Philox4x32x10>{}(
+                acc,
+                distribution::UniformReal<T_Result>{},
+                engine);
+        }
+    };
+} // namespace alpaka::rand::trait
